@@ -46,10 +46,6 @@ function Builder()
     this.wixCandleFlags = ["-nologo"];
     this.wixLightFlags = ["-nologo", "-dcl:high"];
 
-    // Determine 7-Zip folder. Must be absolute, as we need to change dir for 7-Zip to make the payload correctly.
-    this.sevenZipPath = BuildPath(this.fso.GetParentFolderName(this.fso.GetAbsolutePathName(WScript.ScriptFullName)), "lzma1805", "bin");
-    this.sevenZipFlags = ["-mx", "-mf=BCJ2"];
-
     this.unzipFlags = [];
     this.tarFlags = [];
     this.gunzipFlags = ["-d"];
@@ -630,6 +626,7 @@ PreprocessBuildRule.prototype.transform = function (builder, str)
  * 
  * @param outName   Output .wixobj file name
  * @param inName    Input .wxs file name
+ * @param sha256    Expected SHA-256 digest
  * @param depNames  Additional dependencies
  * @param flags     Additional WiX Candle flags
  *
@@ -739,170 +736,23 @@ WiXLinkBuildRule.prototype.clean = BuildRule.prototype.clean;
 
 
 /**
- * Creates a 7-Zip SFX build rule
- * 
- * @param outName   Output .exe file name
- * @param sfx       7-Zip SFX module
- * @param cfg       7-Zip SFX installer config
- * @param inNames   Input file names
- * @param depNames  Additional dependencies
- *
- * @returns  Build rule
- */
-function SevenZipSFXBuildRule(outName, sfx, cfg, inNames, depNames)
-{
-    BuildRule.call(this, [outName], inNames.concat([sfx]).concat(depNames));
-
-    this.sfx = sfx;
-    this.cfg = cfg;
-    this.payloadNames = inNames;
-
-    return this;
-}
-
-
-/**
- * Builds the rule
- * 
- * @param builder  The builder object
- */
-SevenZipSFXBuildRule.prototype.build = function (builder)
-{
-    // Prepare installer config file.
-    var cfgPath = BuildPath(builder.tempPath, builder.fso.GetTempName());
-    try {
-        var datOut = WScript.CreateObject("ADODB.Stream");
-        datOut.Open();
-        try {
-            datOut.Type = adTypeText;
-            datOut.Charset = "utf-8";
-            datOut.LineSeparator = adCRLF;
-
-            // Write installer config.
-            datOut.WriteText(this.cfg);
-
-            // Persist stream to file.
-            datOut.SaveToFile(cfgPath, adSaveCreateOverWrite);
-        } finally {
-            datOut.Close();
-        }
-
-        // 7-Zip has no flag to pack all files in a flat arhive without laying them out into subfolder(s).
-        var payloadTempPath = BuildPath(builder.tempPath, builder.fso.GetTempName());
-        try {
-            // Copy payload files to a temporary folder first. 
-            builder.makeDir(payloadTempPath);
-            for (var i in this.payloadNames)
-                builder.copyFile(this.payloadNames[i], payloadTempPath + "\\");
-
-            // 7-Zip is sensitive to file extension. Carefully select a temporary .7z file name.
-            var payloadPath = BuildPath(builder.tempPath, builder.fso.GetBaseName(builder.fso.GetTempName()) + ".7z");
-            try {
-                // As much as I personally hate this: we need to change folder.
-                var dirPrev = builder.wsh.CurrentDirectory;
-                try {
-                    // Compress the payload.
-                    builder.wsh.CurrentDirectory = payloadTempPath;
-                    if (builder.exec(
-                        "\"" + _CMD(BuildPath(builder.sevenZipPath, "7zr.exe")) + "\" a " +
-                        builder.sevenZipFlags.join(" ") +
-                        " \"" + _CMD(payloadPath) + "\" *") != 0)
-                        throw new Error("7-Zip returned non-zero.");
-                } finally {
-                    builder.wsh.CurrentDirectory = dirPrev;
-                }
-
-                // Compile installer by concatenating: 7-Zip SFX module, installer config, and payload.
-                var datOut = WScript.CreateObject("ADODB.Stream");
-                datOut.Open();
-                try {
-                    datOut.Type = adTypeBinary;
-
-                    // Copy 7-Zip SFX module.
-                    var datIn = WScript.CreateObject("ADODB.Stream");
-                    datIn.Open();
-                    try {
-                        datIn.Type = adTypeBinary;
-                        datIn.LoadFromFile(this.sfx);
-                        datIn.CopyTo(datOut);
-                    } finally {
-                        datIn.Close();
-                    }
-
-                    // Copy installer config.
-                    var datIn = WScript.CreateObject("ADODB.Stream");
-                    datIn.Open();
-                    try {
-                        datIn.Type = adTypeBinary;
-                        datIn.LoadFromFile(cfgPath);
-                        datIn.Position = 3; // Skip UTF-8 BOM.
-                        datIn.CopyTo(datOut);
-                    } finally {
-                        datIn.Close();
-                    }
-
-                    // Copy payload.
-                    var datIn = WScript.CreateObject("ADODB.Stream");
-                    datIn.Open();
-                    try {
-                        datIn.Type = adTypeBinary;
-                        datIn.LoadFromFile(payloadPath);
-                        datIn.CopyTo(datOut);
-                    } finally {
-                        datIn.Close();
-                    }
-
-                    // Persist stream to file.
-                    datOut.SaveToFile(this.outNames[0], adSaveCreateOverWrite);
-                } finally {
-                    datOut.Close();
-                }
-            } finally {
-                builder.removeFile(payloadPath);
-            }
-        } finally {
-            builder.removeDir(payloadTempPath);
-        }
-    } finally {
-        builder.removeFile(cfgPath);
-    }
-
-    BuildRule.prototype.build.call(this, builder);
-}
-
-
-/**
- * Returns the time the rule was built
- * 
- * @param builder  The builder object
- * 
- * @returns  Oldest timestamp of the output files if all exist; 0 otherwise
- */
-SevenZipSFXBuildRule.prototype.buildTime = BuildRule.prototype.buildTime;
-
-
-/**
- * Removes all output files
- * 
- * @param builder  The builder object
- */
-SevenZipSFXBuildRule.prototype.clean = BuildRule.prototype.clean;
-
-
-/**
  * Creates a download build rule
  * 
  * @param outName   Output file name
  * @param url       URL to retrieve data from
+ * @param sha256    Expected SHA-256 digest
  * @param depNames  Additional dependencies
  *
  * @returns  Build rule
  */
-function DownloadBuildRule(outName, url, depNames)
+function DownloadBuildRule(outName, url, sha256, depNames)
 {
     BuildRule.call(this, [outName], depNames);
 
     this.url = url;
+    this.sha256 = sha256.toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(this.sha256))
+        throw new Error("Invalid SHA-256 digest for " + url + ".");
 
     return this;
 }
@@ -932,7 +782,46 @@ DownloadBuildRule.prototype.build = function (builder)
     } else
         throw new Error("GET " + this.url + " failed with status " + req.Status + " " + req.StatusText + ".");
 
+    this.verify(builder);
     BuildRule.prototype.build.call(this, builder);
+}
+
+
+/**
+ * Verifies the downloaded file before it is executed or packaged.
+ *
+ * @param builder  The builder object
+ */
+DownloadBuildRule.prototype.verify = function (builder)
+{
+    var fileName = builder.fso.GetAbsolutePathName(this.outNames[0]);
+    var process = builder.wsh.Exec('certutil.exe -hashfile "' + _CMD(fileName) + '" SHA256');
+    var stdout = process.StdOut.ReadAll();
+    var stderr = process.StdErr.ReadAll();
+    if (process.ExitCode != 0) {
+        throw new Error(
+            "Could not calculate SHA-256 for " + this.outNames[0] + ":\n" +
+            stdout + stderr);
+    }
+
+    var actual = null;
+    var lines = stdout.replace(/\r/g, "").split("\n");
+    for (var i in lines) {
+        var candidate = lines[i].replace(/\s/g, "");
+        if (/^[0-9a-f]{64}$/i.test(candidate)) {
+            actual = candidate.toLowerCase();
+            break;
+        }
+    }
+    if (!actual)
+        throw new Error("Could not parse SHA-256 output for " + this.outNames[0] + ":\n" + stdout);
+    if (actual != this.sha256) {
+        throw new Error(
+            "SHA-256 verification failed for " + this.outNames[0] + ".\n" +
+            "Expected: " + this.sha256 + "\n" +
+            "Actual:   " + actual);
+    }
+    WScript.Echo("SHA-256 verified: " + actual + "  " + this.outNames[0]);
 }
 
 
@@ -943,7 +832,13 @@ DownloadBuildRule.prototype.build = function (builder)
  * 
  * @returns  Oldest timestamp of the output files if all exist; 0 otherwise
  */
-DownloadBuildRule.prototype.buildTime = BuildRule.prototype.buildTime;
+DownloadBuildRule.prototype.buildTime = function (builder)
+{
+    var ts = BuildRule.prototype.buildTime.call(this, builder);
+    if (ts != 0)
+        this.verify(builder);
+    return ts;
+}
 
 
 /**

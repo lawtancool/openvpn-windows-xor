@@ -1,17 +1,13 @@
 param(
-    # Must be a directory with openvpn, openvpn-gui, vcpkg and
-    # openvpn-build side by side
-    [string] $basedir,
-    # Version of OpenSSL port to use ("ossl1.1.1" or "ossl3")
-    [string] $ossl = "ossl3",
+    # Must be top directory of openvpn-build checkout
+    [string] $topdir = "${PSScriptRoot}/..",
     [string] $arch = "all",
-    [switch] $nosign,
-    [switch] $nodevprompt
+    [switch] $sign
     )
 
 ### Preparations
-if(-not($basedir)) {
-    Write-Host "Usage: build-and-package.ps1 -basedir <basedir> [-openssl] <ossl1.1.1|ossl3> [-arch] <all|x86|amd64|arm64> [-nosign] [-nodevprompt]"
+if(-not($topdir)) {
+    Write-Host "Usage: build-and-package.ps1 [-topdir <topdir>] [-arch <all|x86|amd64|arm64>] [-sign]"
     exit 1
 }
 
@@ -22,15 +18,8 @@ if (-Not($allowed_arch.Contains($arch)))
     exit 1
 }
 
-# at the moment signing script doesn't support per-architecture signing
-if (-Not($nosign) -And $arch -ne "all")
-{
-    Write-Host "-arch must be 'all' or omitted when -nosign is not specified"
-    exit 1
-}
-
 # Convert relative path to absolute to prevent breakages below
-$basedir = (Resolve-Path -Path $basedir)
+$basedir = (Resolve-Path -Path $topdir)
 
 $basedir_exists = Test-Path $basedir
 
@@ -39,28 +28,31 @@ if ($basedir_exists -ne $True) {
     exit 1
 }
 
+# sane defaults
+$Env:VCPKG_ROOT = "${basedir}\src\vcpkg"
+$Env:VCPKG_OVERLAY_PORTS = "${basedir}\windows-msi\vcpkg-ports"
+$Env:CMAKE = "C:\\Program Files\\CMake\\bin\\cmake.exe"
+$Env:ManifestTimestampRFC3161Url = "https://timestamp.digicert.com"
+
 if ((Test-Path "${PSScriptRoot}/build-and-package-env.ps1") -ne $True) {
-    Write-Host "ERROR: configuration file (build-and-package-env.ps1) is missing"
-    exit 1
+    Write-Host "WARNING: configuration file (build-and-package-env.ps1) is missing"
+} else {
+    . "${PSScriptRoot}/build-and-package-env.ps1"
 }
 
-. "${PSScriptRoot}/build-and-package-env.ps1"
+if ($sign -And -not($Env:SigningCertificateFile)) {
+    Write-Host "ERROR: signing requested but Env:SigningCertificateFile not set"
+    exit 1
+}
 
 # At the end of the build return to the directory we started from
 $cwd = Get-Location
 
-### Ensure that we use latest "contrib" vcpkg ports
-Set-Location "${basedir}\openvpn"
-& git.exe pull
-
-Set-Location "${basedir}\vcpkg"
-& git.exe pull
+Set-Location "$Env:VCPKG_ROOT"
 & .\bootstrap-vcpkg.bat
-& .\vcpkg.exe integrate install
 
 ### Build OpenVPN-GUI
-Set-Location "${basedir}\openvpn-gui"
-& git.exe pull
+Set-Location "${basedir}\src\openvpn-gui"
 
 $gui_arch = @()
 switch ($arch)
@@ -86,49 +78,42 @@ switch ($arch)
 $gui_arch | ForEach-Object  {
 	$platform = $_
     Write-Host "Building openvpn-gui ${platform}"
-    & "$Env:CMAKE" -S . --preset ${platform}-release-${ossl}
-    & "$Env:CMAKE" --build --preset ${platform}-release-${ossl}
+    & "$Env:CMAKE" --preset ${platform}
+    & "$Env:CMAKE" --build --preset ${platform}-release
 }
 
 ### Build OpenVPN
-Set-Location "${basedir}\openvpn"
-& git.exe pull
-
-if (($arch -eq "all") -Or ($arch -eq "amd64")) {
-    if (-not($nodevprompt))
-    {
-        & "C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" x64
-    }
-    msbuild "openvpn.sln" /p:Configuration="Release" /p:Platform="x64" /maxcpucount /t:Build
+$ovpn_arch = @("amd64", "arm64", "x86")
+if ($arch -ne "all") {
+    $ovpn_arch = @($arch)
 }
 
-if (($arch -eq "all") -Or ($arch -eq "x86")) {
-    if (-not($nodevprompt))
-    {
-        & "C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" x64_x86
-    }
-    msbuild "openvpn.sln" /p:Configuration="Release" /p:Platform="Win32" /maxcpucount /t:Build
-}
+$ovpn_arch | ForEach-Object  {
+	$platform = $_
+    Write-Host "Building openvpn ${platform}"
+    Set-Location "${basedir}\src\openvpn"
+    # VCPKG_HOST_TRIPLET required to use host tools like pkgconf
+    & "$Env:CMAKE" --preset "win-${platform}-release"
+    & "$Env:CMAKE" --build --preset "win-${platform}-release"
 
-if (($arch -eq "all") -Or ($arch -eq "arm64")) {
-    if (-not($nodevprompt))
-    {
-        & "C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" x64_arm64
-    }
-    msbuild "openvpn.sln" /p:Configuration="Release" /p:Platform="ARM64" /maxcpucount /t:Build
-}
+    ### Sign binaries
+    if ($sign) {
+        Set-Location "${basedir}\windows-msi"
+        $Env:SignArch = $platform
+        if ($platform -ne "amd64") {
+            $Env:SignArchAlt = $platform
+        } else {
+            $Env:SignArchAlt = "x64"
+        }
 
-### Sign binaries
-if (-not $nosign) {
-    Set-Location "${basedir}\openvpn-build\windows-msi"
-    $Env:SignScript = "sign-openvpn.bat"
-    & .\sign-binaries.bat
-} else {
-    Write-Host "Skip signing binaries"
+        & .\sign-openvpn.bat
+    } else {
+        Write-Host "Skip signing binaries"
+    }
 }
 
 ### Build MSI
-Set-Location "${basedir}\openvpn-build\windows-msi"
+Set-Location "${basedir}\windows-msi"
 
 switch ($arch)
 {
@@ -151,9 +136,8 @@ switch ($arch)
 }
 
 ### Sign MSI
-if (-not $nosign) {
-    $Env:SignScript = "sign-msi.bat"
-    & .\sign-binaries.bat
+if ($sign) {
+    & .\sign-msi.bat
 } else {
     Write-Host "Skip signing MSI"
 }

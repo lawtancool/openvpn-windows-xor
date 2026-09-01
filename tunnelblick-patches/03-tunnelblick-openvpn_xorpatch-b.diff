@@ -1,7 +1,8 @@
-diff -u -r -x .DS_Store openvpn-2.5_rc3.old/src/openvpn/options.c openvpn-2.5_rc3.new/src/openvpn/options.c
---- openvpn-2.5_rc3.old/src/openvpn/options.c	2020-10-19 13:38:17.000000000 -0400
-+++ openvpn-2.5_rc3.new/src/openvpn/options.c	2020-10-19 13:38:17.000000000 -0400
-@@ -821,6 +821,9 @@
+diff --git a/src/openvpn/options.c b/src/openvpn/options.c
+index 0c86c71..774f330 100644
+--- a/src/openvpn/options.c
++++ b/src/openvpn/options.c
+@@ -836,6 +836,9 @@ init_options(struct options *o)
      o->resolve_retry_seconds = RESOLV_RETRY_INFINITE;
      o->resolve_in_advance = false;
      o->proto_force = -1;
@@ -11,8 +12,8 @@ diff -u -r -x .DS_Store openvpn-2.5_rc3.old/src/openvpn/options.c openvpn-2.5_rc
      o->occ = true;
  #ifdef ENABLE_MANAGEMENT
      o->management_log_history_cache = 250;
-@@ -973,6 +976,9 @@
-     setenv_str_i(es, "local_port", e->local_port, i);
+@@ -979,6 +982,9 @@ setenv_connection_entry(struct env_set *es, const struct connection_entry *e, co
+ {
      setenv_str_i(es, "remote", e->remote, i);
      setenv_str_i(es, "remote_port", e->remote_port, i);
 +    setenv_int_i(es, "xormethod", e->xormethod, i);
@@ -21,17 +22,17 @@ diff -u -r -x .DS_Store openvpn-2.5_rc3.old/src/openvpn/options.c openvpn-2.5_rc
  
      if (e->http_proxy_options)
      {
-@@ -1452,6 +1458,9 @@
+@@ -1615,6 +1621,9 @@ show_connection_entry(const struct connection_entry *o)
      SHOW_BOOL(bind_ipv6_only);
      SHOW_INT(connect_retry_seconds);
      SHOW_INT(connect_timeout);
 +    SHOW_INT (xormethod);
 +    SHOW_STR (xormask);
 +    SHOW_INT (xormasklen);
- 
+
      if (o->http_proxy_options)
      {
-@@ -6260,6 +6269,46 @@
+@@ -6674,6 +6683,46 @@ add_option(struct options *options, char *p[], bool is_inline, const char *file,
          }
          options->proto_force = proto_force;
      }
@@ -42,7 +43,7 @@ diff -u -r -x .DS_Store openvpn-2.5_rc3.old/src/openvpn/options.c openvpn-2.5_rc
 +        {
 +            options->ce.xormethod = 1;
 +            options->ce.xormask = p[2];
-+            options->ce.xormasklen = strlen(options->ce.xormask);
++            options->ce.xormasklen = (int)strlen(options->ce.xormask);
 +        }
 +        else if (streq (p[1], "xorptrpos") && (!p[2]))
 +        {
@@ -60,14 +61,14 @@ diff -u -r -x .DS_Store openvpn-2.5_rc3.old/src/openvpn/options.c openvpn-2.5_rc
 +        {
 +            options->ce.xormethod = 4;
 +            options->ce.xormask = p[2];
-+            options->ce.xormasklen = strlen(options->ce.xormask);
++            options->ce.xormasklen = (int)strlen(options->ce.xormask);
 +        }
 +        else if (!p[2])
 +        {
 +            msg (M_WARN, "WARNING: No recognized 'scramble' method specified; using 'scramble xormask \"%s\"'", p[1]);
 +            options->ce.xormethod = 1;
 +            options->ce.xormask = p[1];
-+            options->ce.xormasklen = strlen(options->ce.xormask);
++            options->ce.xormasklen = (int)strlen(options->ce.xormask);
 +        }
 +        else
 +        {
